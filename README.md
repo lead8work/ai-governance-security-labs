@@ -10,4 +10,8 @@ This is the code from Chapter 15 of the book, in one file: [chapter-15-labs.sql]
 
 The company and all the data are made up.
 
+## Using this code
+
+The code on this page is free to use, change and share under the [MIT License](LICENSE). The license covers this code only, not the book.
+
 This is an independent guide. Snowflake did not write, review or approve it. Snowflake is a trademark of its owner.
