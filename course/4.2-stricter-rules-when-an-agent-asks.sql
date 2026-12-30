@@ -1,0 +1,135 @@
+-- Lesson 4.2: Stricter rules when an agent asks
+-- First run the file for lesson 0.2, then 00-setup.sql, once. Use your own practice account, never one from work.
+
+USE ROLE ACCOUNTADMIN;
+USE SECONDARY ROLES ALL;
+USE WAREHOUSE AI_WH;
+USE SCHEMA NORTHWIND_SHOTS.AGENTS;
+
+-- ===== Setup (not shown in the video) =====
+-- Our own copy of the riders, with invented phone numbers
+CREATE OR REPLACE TABLE NORTHWIND_SHOTS.AGENTS.RIDER_CONTACTS AS
+SELECT RIDER_ID, FULL_NAME, CITY, '555-010' || RIDER_ID AS PHONE
+FROM NORTHWIND_SHOTS.AGENTS.RIDERS;
+
+-- The service desk's role
+CREATE OR REPLACE ROLE RIDER_CARE;
+GRANT ROLE RIDER_CARE TO ROLE ACCOUNTADMIN;
+
+-- The rule as it was before agents: only the role is checked
+CREATE OR REPLACE MASKING POLICY NORTHWIND_SHOTS.GOVERNANCE.RIDER_PHONE_MASK
+  AS (VAL VARCHAR) RETURNS VARCHAR ->
+  CASE WHEN IS_ROLE_IN_SESSION('RIDER_CARE') THEN VAL ELSE '*****' END;
+ALTER TABLE NORTHWIND_SHOTS.AGENTS.RIDER_CONTACTS
+  MODIFY COLUMN PHONE SET MASKING POLICY NORTHWIND_SHOTS.GOVERNANCE.RIDER_PHONE_MASK;
+
+-- A map of the table, so the agent can write SQL for it
+CREATE OR REPLACE SEMANTIC VIEW NORTHWIND_SHOTS.AGENTS.RIDER_DESK_SV
+  TABLES (R AS NORTHWIND_SHOTS.AGENTS.RIDER_CONTACTS PRIMARY KEY (RIDER_ID))
+  DIMENSIONS (R.FULL_NAME AS FULL_NAME, R.PHONE AS PHONE, R.CITY AS CITY)
+  METRICS (R.RIDER_COUNT AS COUNT(RIDER_ID));
+
+-- A small agent with one tool: ask that table
+CREATE OR REPLACE AGENT NORTHWIND_SHOTS.AGENTS.RIDER_DESK
+FROM SPECIFICATION '
+orchestration:
+  budget:
+    seconds: 60
+    tokens: 16000
+instructions:
+  response: "Answer in one sentence of at most ten words."
+tools:
+  - tool_spec:
+      type: "cortex_analyst_text_to_sql"
+      name: "Riders"
+      description: "Rider names, phones and cities"
+tool_resources:
+  Riders:
+    semantic_view: "NORTHWIND_SHOTS.AGENTS.RIDER_DESK_SV"
+    execution_environment:
+      type: "warehouse"
+      warehouse: "AI_WH"
+';
+
+-- What the service desk may use
+GRANT USAGE ON DATABASE NORTHWIND_SHOTS TO ROLE RIDER_CARE;
+GRANT USAGE ON SCHEMA NORTHWIND_SHOTS.AGENTS TO ROLE RIDER_CARE;
+GRANT USAGE ON WAREHOUSE AI_WH TO ROLE RIDER_CARE;
+GRANT SELECT ON TABLE NORTHWIND_SHOTS.AGENTS.RIDER_CONTACTS TO ROLE RIDER_CARE;
+GRANT SELECT ON SEMANTIC VIEW NORTHWIND_SHOTS.AGENTS.RIDER_DESK_SV TO ROLE RIDER_CARE;
+GRANT USAGE ON AGENT NORTHWIND_SHOTS.AGENTS.RIDER_DESK TO ROLE RIDER_CARE;
+
+-- ===== Step 1 =====
+-- Add a line for agents to the phone rule
+ALTER MASKING POLICY NORTHWIND_SHOTS.GOVERNANCE.RIDER_PHONE_MASK
+  SET BODY -> CASE
+    WHEN IS_ROLE_IN_SESSION('RIDER_CARE') THEN VAL
+    WHEN SYS_CONTEXT('SNOWFLAKE$CURRENT',
+      'IS_AGENT_ACTIVATED')::BOOLEAN = TRUE
+      THEN '***AGENT***'
+    ELSE '*****'
+  END;
+
+-- ===== Step 2 =====
+-- A person from the service desk asks
+USE ROLE RIDER_CARE;
+SELECT FULL_NAME, PHONE,
+  SYS_CONTEXT('SNOWFLAKE$CURRENT', 'IS_AGENT_ACTIVATED')
+    AS AGENT_ACTIVE
+FROM NORTHWIND_SHOTS.AGENTS.RIDER_CONTACTS
+ORDER BY RIDER_ID;
+
+-- ===== Step 3 =====
+-- The same person asks through the agent
+SELECT A.VALUE:text::STRING AS AGENT_ANSWER
+FROM TABLE(FLATTEN(PARSE_JSON(
+  SNOWFLAKE.CORTEX.DATA_AGENT_RUN(
+    'NORTHWIND_SHOTS.AGENTS.RIDER_DESK',
+    '{"messages":[{"role":"user","content":[{
+    "type":"text","text":
+    "What is the phone number of Mia Sample?"}]}]}'
+  )):content)) A
+WHERE A.VALUE:type = 'text';
+
+-- ===== Step 4 =====
+-- Same lines, new order: the agent check goes first
+USE ROLE ACCOUNTADMIN;
+ALTER MASKING POLICY NORTHWIND_SHOTS.GOVERNANCE.RIDER_PHONE_MASK
+  SET BODY -> CASE
+    WHEN SYS_CONTEXT('SNOWFLAKE$CURRENT',
+      'IS_AGENT_ACTIVATED')::BOOLEAN = TRUE
+      THEN '***AGENT***'
+    WHEN IS_ROLE_IN_SESSION('RIDER_CARE') THEN VAL
+    ELSE '*****'
+  END;
+
+-- ===== Step 5 =====
+-- Ask the agent again
+USE ROLE RIDER_CARE;
+SELECT A.VALUE:text::STRING AS AGENT_ANSWER
+FROM TABLE(FLATTEN(PARSE_JSON(
+  SNOWFLAKE.CORTEX.DATA_AGENT_RUN(
+    'NORTHWIND_SHOTS.AGENTS.RIDER_DESK',
+    '{"messages":[{"role":"user","content":[{
+    "type":"text","text":
+    "What is the phone number of Mia Sample?"}]}]}'
+  )):content)) A
+WHERE A.VALUE:type = 'text';
+
+-- ===== Step 6 =====
+-- And the person, once more
+SELECT FULL_NAME, PHONE,
+  SYS_CONTEXT('SNOWFLAKE$CURRENT', 'IS_AGENT_ACTIVATED')
+    AS AGENT_ACTIVE
+FROM NORTHWIND_SHOTS.AGENTS.RIDER_CONTACTS
+ORDER BY RIDER_ID;
+
+-- ===== Clean up =====
+USE ROLE ACCOUNTADMIN;
+-- Remove everything this lesson made
+USE ROLE ACCOUNTADMIN;
+DROP AGENT IF EXISTS NORTHWIND_SHOTS.AGENTS.RIDER_DESK;
+DROP SEMANTIC VIEW IF EXISTS NORTHWIND_SHOTS.AGENTS.RIDER_DESK_SV;
+DROP TABLE IF EXISTS NORTHWIND_SHOTS.AGENTS.RIDER_CONTACTS;
+DROP MASKING POLICY IF EXISTS NORTHWIND_SHOTS.GOVERNANCE.RIDER_PHONE_MASK;
+DROP ROLE IF EXISTS RIDER_CARE;

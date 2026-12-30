@@ -1,0 +1,121 @@
+-- Lesson 2.5: Cortex Search runs as its owner
+-- First run the file for lesson 0.2, then 00-setup.sql, once. Use your own practice account, never one from work.
+
+USE ROLE ACCOUNTADMIN;
+USE SECONDARY ROLES ALL;
+USE WAREHOUSE AI_WH;
+USE SCHEMA NORTHWIND_SHOTS.AGENTS;
+
+-- ===== Setup (not shown in the video) =====
+-- Two notes: one for everyone, one for managers only
+USE ROLE ACCOUNTADMIN;
+CREATE OR REPLACE TABLE NORTHWIND_SHOTS.AGENTS.SHOP_NOTES
+  CHANGE_TRACKING = TRUE AS
+SELECT $1 AS AUDIENCE, $2 AS BODY FROM VALUES
+ ('everyone', 'The shop opens at nine.'),
+ ('managers', 'The Oslo shop closes in March.');
+-- A row rule: only the admin role sees the managers' note
+CREATE ROW ACCESS POLICY IF NOT EXISTS
+  NORTHWIND_SHOTS.GOVERNANCE.SHOP_NOTES_ROWS
+  AS (A VARCHAR) RETURNS BOOLEAN ->
+  A = 'everyone' OR CURRENT_ROLE() = 'ACCOUNTADMIN';
+ALTER TABLE NORTHWIND_SHOTS.AGENTS.SHOP_NOTES
+  ADD ROW ACCESS POLICY
+  NORTHWIND_SHOTS.GOVERNANCE.SHOP_NOTES_ROWS ON (AUDIENCE);
+-- A search service over the notes, owned by the admin role
+CREATE OR REPLACE CORTEX SEARCH SERVICE
+  NORTHWIND_SHOTS.AGENTS.NOTES_SEARCH
+  ON BODY ATTRIBUTES AUDIENCE
+  WAREHOUSE = AI_WH TARGET_LAG = '1 day'
+  AS (SELECT AUDIENCE, BODY
+      FROM NORTHWIND_SHOTS.AGENTS.SHOP_NOTES);
+-- A clerk who may read the table and use the search
+CREATE ROLE IF NOT EXISTS CLERK;
+SET ME = '"' || CURRENT_USER() || '"';
+GRANT ROLE CLERK TO USER IDENTIFIER($ME);
+GRANT USAGE ON WAREHOUSE AI_WH TO ROLE CLERK;
+GRANT USAGE ON DATABASE NORTHWIND_SHOTS TO ROLE CLERK;
+GRANT USAGE ON SCHEMA NORTHWIND_SHOTS.AGENTS TO ROLE CLERK;
+GRANT SELECT ON TABLE NORTHWIND_SHOTS.AGENTS.SHOP_NOTES
+  TO ROLE CLERK;
+GRANT USAGE ON CORTEX SEARCH SERVICE
+  NORTHWIND_SHOTS.AGENTS.NOTES_SEARCH TO ROLE CLERK;
+
+-- ===== Step 1 =====
+-- A clerk reads the table
+USE ROLE CLERK;
+USE SECONDARY ROLES NONE;
+SELECT AUDIENCE, BODY
+FROM NORTHWIND_SHOTS.AGENTS.SHOP_NOTES;
+
+-- ===== Step 2 =====
+-- The same clerk asks the search service
+SELECT PARSE_JSON(SNOWFLAKE.CORTEX.SEARCH_PREVIEW(
+  'NORTHWIND_SHOTS.AGENTS.NOTES_SEARCH',
+  '{"query": "Which shop is closing?",
+    "columns": ["BODY"], "limit": 1}'
+)):results[0]:BODY::STRING AS FOUND_NOTE;
+
+-- ===== Step 3 =====
+-- First try: add a filter to the request
+SELECT PARSE_JSON(SNOWFLAKE.CORTEX.SEARCH_PREVIEW(
+  'NORTHWIND_SHOTS.AGENTS.NOTES_SEARCH',
+  '{"query": "Which shop is closing?",
+    "filter": {"@eq": {"AUDIENCE": "everyone"}},
+    "columns": ["BODY"], "limit": 1}'
+)):results[0]:BODY::STRING AS FOUND_NOTE;
+
+-- ===== Step 4 =====
+-- The fix: a separate service with staff notes only
+USE ROLE ACCOUNTADMIN;
+CREATE CORTEX SEARCH SERVICE NORTHWIND_SHOTS.AGENTS.STAFF_SEARCH
+  ON BODY WAREHOUSE = AI_WH TARGET_LAG = '1 day'
+  AS (SELECT BODY FROM NORTHWIND_SHOTS.AGENTS.SHOP_NOTES
+      WHERE AUDIENCE = 'everyone');
+GRANT USAGE ON CORTEX SEARCH SERVICE
+  NORTHWIND_SHOTS.AGENTS.STAFF_SEARCH TO ROLE CLERK;
+REVOKE USAGE ON CORTEX SEARCH SERVICE
+  NORTHWIND_SHOTS.AGENTS.NOTES_SEARCH FROM ROLE CLERK;
+
+-- ===== Step 5 =====
+-- The clerk asks the new service
+USE ROLE CLERK;
+SELECT PARSE_JSON(SNOWFLAKE.CORTEX.SEARCH_PREVIEW(
+  'NORTHWIND_SHOTS.AGENTS.STAFF_SEARCH',
+  '{"query": "Which shop is closing?",
+    "columns": ["BODY"], "limit": 1}'
+)):results[0]:BODY::STRING AS FOUND_NOTE;
+
+-- ===== Step 6 =====  This step ends in an error on purpose.
+-- Can the clerk still use the old one?
+SELECT PARSE_JSON(SNOWFLAKE.CORTEX.SEARCH_PREVIEW(
+  'NORTHWIND_SHOTS.AGENTS.NOTES_SEARCH',
+  '{"query": "Which shop is closing?",
+    "columns": ["BODY"], "limit": 1}'
+)):results[0]:BODY::STRING AS FOUND_NOTE;
+
+-- ===== Clean up =====
+USE ROLE ACCOUNTADMIN;
+-- Remove everything this lesson made
+USE ROLE ACCOUNTADMIN;
+DROP CORTEX SEARCH SERVICE IF EXISTS
+  NORTHWIND_SHOTS.AGENTS.STAFF_SEARCH;
+DROP CORTEX SEARCH SERVICE IF EXISTS
+  NORTHWIND_SHOTS.AGENTS.NOTES_SEARCH;
+DROP TABLE IF EXISTS NORTHWIND_SHOTS.AGENTS.SHOP_NOTES;
+DROP ROW ACCESS POLICY IF EXISTS
+  NORTHWIND_SHOTS.GOVERNANCE.SHOP_NOTES_ROWS;
+DROP ROLE IF EXISTS CLERK;
+
+-- ===== From the slide: Or choose a narrow owner =====
+-- To read, not to run as it stands.
+-- -- A narrow owner builds a narrow index
+-- USE ROLE SEARCH_BOSTON;
+-- 
+-- CREATE CORTEX SEARCH SERVICE BOSTON_SEARCH
+--   ON BODY WAREHOUSE = AI_WH
+--   TARGET_LAG = '1 day'
+--   AS (SELECT BODY FROM SHOP_NOTES);
+-- 
+-- GRANT USAGE ON CORTEX SEARCH SERVICE
+--   BOSTON_SEARCH TO ROLE BOSTON_STAFF;

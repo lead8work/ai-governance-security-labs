@@ -1,0 +1,54 @@
+-- Lesson 2.10: When the agent works alone
+-- First run the file for lesson 0.2, then 00-setup.sql, once. Use your own practice account, never one from work.
+
+USE ROLE ACCOUNTADMIN;
+USE SECONDARY ROLES ALL;
+USE WAREHOUSE AI_WH;
+USE SCHEMA NORTHWIND_SHOTS.AGENTS;
+
+-- ===== Step 1 =====
+-- A set of session rules with a ceiling for agents
+CREATE SESSION POLICY
+  NORTHWIND_SHOTS.GOVERNANCE.ALL_AGENTS_RULES
+  AGENT_RESTRICTED_SESSION_SCOPE = 'SNOWFLAKE$DATA_READ';
+DESCRIBE SESSION POLICY
+  NORTHWIND_SHOTS.GOVERNANCE.ALL_AGENTS_RULES
+->> SELECT "property", "value" FROM $1
+    WHERE "property" IN ('SESSION_MAX_LIFESPAN_MINS',
+      'AGENT_RESTRICTED_SESSION_SCOPE');
+
+-- ===== Step 2 =====
+-- A second set, only to end sessions after two hours
+CREATE SESSION POLICY
+  NORTHWIND_SHOTS.GOVERNANCE.RESTOCK_RULES
+  SESSION_MAX_LIFESPAN_MINS = 120;
+DESCRIBE SESSION POLICY
+  NORTHWIND_SHOTS.GOVERNANCE.RESTOCK_RULES
+->> SELECT "property", "value" FROM $1
+    WHERE "property" IN ('SESSION_MAX_LIFESPAN_MINS',
+      'AGENT_RESTRICTED_SESSION_SCOPE');
+
+-- ===== Step 3 =====
+-- The fix: repeat the ceiling in the second set
+ALTER SESSION POLICY
+  NORTHWIND_SHOTS.GOVERNANCE.RESTOCK_RULES
+  SET AGENT_RESTRICTED_SESSION_SCOPE = 'SNOWFLAKE$DATA_READ';
+DESCRIBE SESSION POLICY
+  NORTHWIND_SHOTS.GOVERNANCE.RESTOCK_RULES
+->> SELECT "property", "value" FROM $1
+    WHERE "property" IN ('SESSION_MAX_LIFESPAN_MINS',
+      'AGENT_RESTRICTED_SESSION_SCOPE');
+
+-- ===== Clean up =====
+USE ROLE ACCOUNTADMIN;
+-- Clean up: both rule sets were never attached to anyone
+DROP SESSION POLICY IF EXISTS NORTHWIND_SHOTS.GOVERNANCE.ALL_AGENTS_RULES;
+DROP SESSION POLICY IF EXISTS NORTHWIND_SHOTS.GOVERNANCE.RESTOCK_RULES;
+
+-- ===== From the slide: A user made for an agent =====
+-- To read, not to run as it stands.
+-- -- A user of its own, made for an agent
+-- CREATE USER RESTOCK_AGENT
+--   TYPE = SERVICE_AGENT
+--   DEFAULT_ROLE = STOCK_READER;
+-- GRANT ROLE STOCK_READER TO USER RESTOCK_AGENT;

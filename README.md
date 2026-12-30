@@ -2,6 +2,8 @@
 
 This is the code from Chapter 15 of the book, in one file: [chapter-15-labs.sql](chapter-15-labs.sql). To save it, open the file and choose the download button.
 
+Looking for the code from the video course? It's in the [course folder](course/README.md).
+
 ## Before you start
 
 - Use a Snowflake trial account of your own. Never practice in your employer's account.

@@ -1,0 +1,63 @@
+-- Lesson 4.6: Which log answers which question?
+-- First run the file for lesson 0.2, then 00-setup.sql, once. Use your own practice account, never one from work.
+
+USE ROLE ACCOUNTADMIN;
+USE SECONDARY ROLES ALL;
+USE WAREHOUSE AI_WH;
+USE SCHEMA NORTHWIND_SHOTS.AGENTS;
+
+-- ===== Setup (not shown in the video) =====
+-- These logs belong to your own account, so your rows will differ from the video.
+-- The failed delete comes from lesson 2.4 and the agent requests from the setup file and lesson 4.2.
+-- Snowflake fills most of these logs with a delay of 45 minutes to 3 hours.
+USE WAREHOUSE AI_WH;
+
+-- ===== Step 1 =====
+-- Did somebody try to delete the reviews?
+SELECT ROLE_NAME, EXECUTION_STATUS, QUERY_TEXT
+FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY
+WHERE QUERY_TYPE = 'DELETE'
+  AND EXECUTION_STATUS = 'FAIL'
+  AND QUERY_TEXT ILIKE '%REVIEWS%'
+ORDER BY START_TIME DESC LIMIT 1;
+
+-- ===== Step 2 =====
+-- Look for failed deletes in the other log
+SELECT COUNT(*) AS FOUND
+FROM SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY
+JOIN SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY Q
+  USING (QUERY_ID)
+WHERE Q.QUERY_TYPE = 'DELETE'
+  AND Q.EXECUTION_STATUS = 'FAIL';
+
+-- ===== Step 3 =====
+-- Which of our tables were read?
+SELECT O.VALUE:objectName::STRING AS TABLE_NAME,
+  COUNT(*) AS QUERIES
+FROM SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY,
+  LATERAL FLATTEN(DIRECT_OBJECTS_ACCESSED) O
+WHERE TABLE_NAME IN ('NORTHWIND_SHOTS.AGENTS.RIDERS',
+  'NORTHWIND_SHOTS.SALES.REVIEWS')
+GROUP BY 1 ORDER BY 1;
+
+-- ===== Step 4 =====
+-- What did each agent cost?
+SELECT AGENT_NAME, COUNT(*) AS REQUESTS,
+  SUM(TOKENS) AS TOKENS,
+  ROUND(SUM(TOKEN_CREDITS), 2) AS CREDITS
+FROM SNOWFLAKE.ACCOUNT_USAGE.CORTEX_AGENT_USAGE_HISTORY
+GROUP BY 1 ORDER BY CREDITS DESC LIMIT 3;
+
+-- ===== Step 5 =====
+-- How many minutes behind is each log right now?
+SELECT 'ACCESS_HISTORY, one year' AS LOG_NAME,
+  DATEDIFF(MINUTE, MAX(QUERY_START_TIME), CURRENT_TIMESTAMP())
+  AS MINUTES_BEHIND
+FROM SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY
+UNION ALL SELECT 'QUERY_HISTORY, one year',
+  DATEDIFF(MINUTE, MAX(START_TIME), CURRENT_TIMESTAMP())
+FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY
+UNION ALL SELECT 'QUERY_HISTORY, seven days',
+  DATEDIFF(MINUTE, MAX(START_TIME), CURRENT_TIMESTAMP())
+FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY())
+ORDER BY 2 DESC;
